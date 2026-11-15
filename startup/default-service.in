@@ -11,6 +11,12 @@ ExecStop=@BIN_KILL@ -s TERM ${MAINPID}
 ExecStopPost=@BIN_RM@ -f @localstatedir@/rw/nagios.cmd
 ExecReload=@bindir@/nagios -v @sysconfdir@/nagios.cfg
 ExecReload=@BIN_KILL@ -s HUP ${MAINPID}
+# Not in upstream: bring the daemon back if it dies unexpectedly (e.g.
+# OOM-killed). The CGIs keep serving the leftover status.dat as if
+# current, so a dead daemon otherwise goes unnoticed. A clean stop
+# (systemctl stop, SIGTERM) is not restarted.
+Restart=on-failure
+RestartSec=10s
 
 [Install]
 WantedBy=multi-user.target

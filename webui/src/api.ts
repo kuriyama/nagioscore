@@ -14,6 +14,12 @@ declare global {
 
 interface NagiosResult {
 	query_time: number;
+	/**
+	 * statusjson.cgi: status.dat's mtime (cgi/statusjson.c stat()s it).
+	 * archivejson.cgi sends the newest log file's mtime under the same
+	 * name, which can rightly be old on a quiet day -- not used here.
+	 */
+	last_data_update?: number;
 	user: string;
 	type_code: number;
 	type_text: string;
@@ -119,7 +125,50 @@ async function fetchJsonWithResult<T>(cgiName: string, params: Record<string, st
 	if (body.result.type_code !== RESULT_SUCCESS) {
 		throw new Error(`${cgiName} error: ${body.result.message || body.result.type_text}`);
 	}
+	if (cgiName === 'statusjson.cgi' && body.result.last_data_update) {
+		lastStatusData = {
+			queryTime: body.result.query_time,
+			lastDataUpdate: body.result.last_data_update,
+			receivedAt: Date.now(),
+		};
+	}
 	return { data: body.data, queryTime: body.result.query_time };
+}
+
+/**
+ * When the Nagios daemon last wrote status.dat, as of the latest
+ * statusjson.cgi response. The CGIs only ever read status.dat and never
+ * talk to the daemon, so when the daemon dies (e.g. OOM-killed: no
+ * cleanup, the file stays behind) every page keeps rendering its last
+ * contents as if current -- query_time and nagios_pid included. Its
+ * mtime, which statusjson.cgi already returns as result.last_data_update,
+ * is what tells the two apart: a running daemon rewrites the file every
+ * status_update_interval (10s in the sample nagios.cfg, 60s by default).
+ */
+export interface StatusDataStamp {
+	/** Both server-clock epoch seconds, so their difference is skew-free. */
+	queryTime: number;
+	lastDataUpdate: number;
+	/** Browser Date.now() when the response arrived. */
+	receivedAt: number;
+}
+
+let lastStatusData: StatusDataStamp | null = null;
+
+export function getStatusDataStamp(): StatusDataStamp | null {
+	return lastStatusData;
+}
+
+/**
+ * status.dat older than this means the daemon has most likely stopped.
+ * Three times the default status_update_interval (60s), so a
+ * default-configured or briefly busy daemon doesn't trip it.
+ */
+export const STATUS_DATA_STALE_SECONDS = 180;
+
+/** Seconds since the daemon last wrote status.dat, as of now. */
+export function statusDataAgeSeconds(stamp: StatusDataStamp): number {
+	return stamp.queryTime - stamp.lastDataUpdate + (Date.now() - stamp.receivedAt) / 1000;
 }
 
 async function fetchJson<T>(cgiName: string, params: Record<string, string>): Promise<T> {

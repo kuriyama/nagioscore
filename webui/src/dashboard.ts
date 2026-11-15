@@ -1,4 +1,15 @@
-import { fetchProgramStatus, fetchHostNames, fetchServices, extinfoHostUrl, extinfoServiceUrl, type ServiceEntry } from './api';
+import {
+	fetchProgramStatus,
+	fetchHostNames,
+	fetchServices,
+	extinfoHostUrl,
+	extinfoServiceUrl,
+	getStatusDataStamp,
+	statusDataAgeSeconds,
+	STATUS_DATA_STALE_SECONDS,
+	type ServiceEntry,
+} from './api';
+import { formatAge, formatTimestamp } from './format';
 import { buildMatcher } from './search';
 
 async function renderCoreStatus(el: HTMLElement): Promise<void> {
@@ -13,7 +24,18 @@ async function renderCoreStatus(el: HTMLElement): Promise<void> {
 	setStatus('passiveonly', 'Checking process status...');
 
 	const status = await fetchProgramStatus();
-	if (status && status.nagios_pid) {
+	// nagios_pid comes from status.dat, which a dead daemon leaves behind
+	// as is (upstream's main.php has the same blind spot) -- only trust
+	// it while the file is still being rewritten. See api.ts.
+	const stamp = getStatusDataStamp();
+	const age = stamp ? statusDataAgeSeconds(stamp) : 0;
+	if (status && stamp && age > STATUS_DATA_STALE_SECONDS) {
+		setStatus(
+			'disabled',
+			`Not updating: status.dat last written ${formatTimestamp(stamp.lastDataUpdate)} ` +
+				`(${formatAge(age * 1000)} ago); PID ${status.nagios_pid} is probably not running`,
+		);
+	} else if (status && status.nagios_pid) {
 		const daemon = status.daemon_mode ? 'Daemon' : 'Process';
 		setStatus('enabled', `${daemon} running with PID ${status.nagios_pid}`);
 	} else {

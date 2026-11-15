@@ -1,4 +1,5 @@
-import { formatTimestamp } from './format';
+import { formatAge, formatTimestamp } from './format';
+import { getStatusDataStamp, statusDataAgeSeconds, STATUS_DATA_STALE_SECONDS, type StatusDataStamp } from './api';
 
 /**
  * Shared auto-refresh driver + "Last updated" line for the list views
@@ -22,6 +23,13 @@ import { formatTimestamp } from './format';
  * Browsers' background-timer throttling (about once a minute) doesn't
  * help against a 90s interval. Showing the tab again ticks at once, so
  * it refreshes immediately if the data is due.
+ *
+ * "Last updated" is when this page last got an answer from the CGIs, not
+ * how current Nagios's own data is: the CGIs serve whatever status.dat
+ * holds even after the daemon has died. So the line also checks the
+ * status.dat write time each statusjson.cgi answer carries (api.ts's
+ * getStatusDataStamp()) and leads with a warning when it has stopped
+ * changing.
  */
 
 const TICK_MS = 1000;
@@ -39,16 +47,6 @@ export interface AutoRefresh {
 	succeeded(dataTimeEpoch?: number): void;
 	failed(err: unknown): void;
 	stop(): void;
-}
-
-function formatAge(ms: number): string {
-	const s = Math.max(0, Math.floor(ms / 1000));
-	if (s < 60) return `${s}s`;
-	const m = Math.floor(s / 60);
-	if (m < 60) return `${m}m ${String(s % 60).padStart(2, '0')}s`;
-	const h = Math.floor(m / 60);
-	if (h < 24) return `${h}h ${String(m % 60).padStart(2, '0')}m`;
-	return `${Math.floor(h / 24)}d ${h % 24}h`;
 }
 
 function errorMessage(err: unknown): string {
@@ -70,11 +68,17 @@ export function startAutoRefresh(intervalMs: number, refresh: () => Promise<void
 	let lastSuccessAt: number | null = null;
 	let dataTime = 0;
 	let failure: { at: number; message: string } | null = null;
+	const createdAt = Date.now();
+	// Only a stamp from this view's own statusjson.cgi requests counts
+	// (Notifications, for one, reads archivejson.cgi only, which has none).
+	let statusStamp: StatusDataStamp | null = null;
 
 	function render(): void {
 		const now = Date.now();
 		const every = `auto-refresh every ${Math.round(intervalMs / 1000)}s`;
 		let text: string;
+		const statusAge = statusStamp ? statusDataAgeSeconds(statusStamp) : 0;
+		const daemonStale = statusStamp !== null && statusAge > STATUS_DATA_STALE_SECONDS;
 		if (lastSuccessAt === null) {
 			text = failure ? `Refresh failed: ${failure.message}` : 'Loading...';
 		} else {
@@ -87,7 +91,14 @@ export function startAutoRefresh(intervalMs: number, refresh: () => Promise<void
 				text += ` · ${every}`;
 			}
 		}
+		if (daemonStale && statusStamp) {
+			text =
+				`Nagios is not updating its status data: status.dat last written ` +
+				`${formatTimestamp(statusStamp.lastDataUpdate)} (${formatAge(statusAge * 1000)} ago) -- ` +
+				`is the nagios daemon running? · ${text}`;
+		}
 		el.textContent = text;
+		el.classList.toggle('daemonstale', daemonStale);
 		el.classList.toggle('stale', lastSuccessAt !== null && now - lastSuccessAt > 2 * intervalMs);
 		el.classList.toggle('failed', failure !== null);
 	}
@@ -134,6 +145,8 @@ export function startAutoRefresh(intervalMs: number, refresh: () => Promise<void
 		el,
 		succeeded(dataTimeEpoch?: number): void {
 			const now = Date.now();
+			const stamp = getStatusDataStamp();
+			if (stamp && stamp.receivedAt >= (lastSuccessAt ?? createdAt)) statusStamp = stamp;
 			lastSuccessAt = now;
 			// A filter change's own load counts too: the next automatic one
 			// is a full interval after whatever loaded last.

@@ -88,6 +88,16 @@ body {
 	display: inline-block;
 	}
 
+/* status.dat has stopped changing: the daemon is most likely dead and
+   everything on the page is its last snapshot. Louder than .stale. */
+#detailLastUpdated.daemonstale {
+	color: #FFF;
+	background-color: #F83838;
+	font-weight: bold;
+	padding: 1px 4px;
+	display: inline-block;
+	}
+
 /* webui/src/hosts.ts and webui/src/services.ts's detail tables (table.status
    already comes from status.css). cgi/status.c's own show_host_detail()/
    show_service_detail() table has no font-size override of its own (so

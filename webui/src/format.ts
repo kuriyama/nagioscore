@@ -34,3 +34,14 @@ export function formatTimestamp(epochSeconds: number): string {
 		`${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 	);
 }
+
+/** Compact elapsed time for "(… ago)" labels: 42s, 3m 05s, 2h 10m, 1d 4h. */
+export function formatAge(ms: number): string {
+	const s = Math.max(0, Math.floor(ms / 1000));
+	if (s < 60) return `${s}s`;
+	const m = Math.floor(s / 60);
+	if (m < 60) return `${m}m ${String(s % 60).padStart(2, '0')}s`;
+	const h = Math.floor(m / 60);
+	if (h < 24) return `${h}h ${String(m % 60).padStart(2, '0')}m`;
+	return `${Math.floor(h / 24)}d ${h % 24}h`;
+}

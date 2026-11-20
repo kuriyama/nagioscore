@@ -867,6 +867,7 @@ AC_OUTPUT([
 
 perl subst include/locations.h
 perl subst html/index.html
+perl subst html/ssi/common-header.ssi
 perl subst html/js/histogram.js
 perl subst html/js/trends.js
 dnl perl subst daemon-service

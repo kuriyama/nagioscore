@@ -1,0 +1,36 @@
+<!-- Way back to the SPA from CGI pages (they no longer sit in a frame next to the nav) -->
+<style>
+#nagiosCgiNavBar {
+	margin: 0 0 8px 0;
+	padding: 4px 8px;
+	background-color: #f0f0f0;
+	border-bottom: 1px solid #ccc;
+	color: black;
+	font-family: verdana,arial,serif;
+	font-size: 9pt;
+	font-weight: normal;
+	line-height: normal;
+	text-align: left;
+	white-space: nowrap;
+	overflow-x: auto;
+	}
+/* tac.css makes every page link black, so don't inherit it */
+#nagiosCgiNavBar a:link, #nagiosCgiNavBar a:visited {
+	color: #40529b;
+	text-decoration: none;
+	}
+#nagiosCgiNavBar a:hover {
+	text-decoration: underline;
+	}
+/* common.css's "* {font-size:8pt}" would otherwise shrink the links only */
+#nagiosCgiNavBar * {
+	font-size: 9pt;
+	}
+#nagiosCgiNavBar .sep {
+	color: #999;
+	padding: 0 4px;
+	}
+</style>
+<div id="nagiosCgiNavBar">
+<a href="@htmurl@/"><b>Nagios Home</b></a><span class="sep">|</span><a href="@htmurl@/#hosts">Hosts</a><span class="sep">|</span><a href="@htmurl@/#services">Services</a><span class="sep">|</span>Problems: <a href="@htmurl@/#services?filter=unhandled">Services</a>, <a href="@htmurl@/#hosts?filter=unhandled">Hosts</a>
+</div>

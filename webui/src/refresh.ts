@@ -30,11 +30,23 @@ import { getStatusDataStamp, statusDataAgeSeconds, STATUS_DATA_STALE_SECONDS, ty
  * status.dat write time each statusjson.cgi answer carries (api.ts's
  * getStatusDataStamp()) and leads with a warning when it has stopped
  * changing.
+ *
+ * Both warnings are partly extrapolated on the browser's clock (the
+ * data's age, and status.dat's age since the last answer), so right
+ * after the tab is shown again or the machine resumes they'd light up
+ * at once -- the page simply hasn't asked yet -- only to clear a second
+ * later when the catch-up refresh lands. Coming back to a tab after a
+ * few minutes elsewhere is routine, so while a refresh is in flight a
+ * highlight that wasn't already showing is held back (for up to
+ * HIGHLIGHT_HOLD_MS); it appears only if that refresh fails, finds
+ * status.dat really stale, or hangs.
  */
 
 const TICK_MS = 1000;
 /** After a failed refresh (e.g. network not back yet after resume), retry sooner than the full interval. */
 const RETRY_AFTER_FAILURE_MS = 15_000;
+/** How long an in-flight refresh may hold back a not-yet-shown stale/daemonstale highlight. */
+const HIGHLIGHT_HOLD_MS = 10_000;
 
 export interface AutoRefresh {
 	/** The "Last updated" line; the view places it wherever it fits. */
@@ -72,13 +84,22 @@ export function startAutoRefresh(intervalMs: number, refresh: () => Promise<void
 	// Only a stamp from this view's own statusjson.cgi requests counts
 	// (Notifications, for one, reads archivejson.cgi only, which has none).
 	let statusStamp: StatusDataStamp | null = null;
+	let shownStale = false;
+	let shownDaemonStale = false;
 
 	function render(): void {
 		const now = Date.now();
 		const every = `auto-refresh every ${Math.round(intervalMs / 1000)}s`;
 		let text: string;
 		const statusAge = statusStamp ? statusDataAgeSeconds(statusStamp) : 0;
-		const daemonStale = statusStamp !== null && statusAge > STATUS_DATA_STALE_SECONDS;
+		// Don't newly raise a highlight while a refresh that may clear it is
+		// still on its way (see the comment at the top); one already showing
+		// stays, so a dead daemon's banner doesn't blink every interval.
+		const holding = inFlightSince !== null && now - inFlightSince < HIGHLIGHT_HOLD_MS;
+		const daemonStale =
+			statusStamp !== null && statusAge > STATUS_DATA_STALE_SECONDS && (shownDaemonStale || !holding);
+		const stale =
+			lastSuccessAt !== null && now - lastSuccessAt > 2 * intervalMs && (shownStale || !holding);
 		if (lastSuccessAt === null) {
 			text = failure ? `Refresh failed: ${failure.message}` : 'Loading...';
 		} else {
@@ -99,7 +120,9 @@ export function startAutoRefresh(intervalMs: number, refresh: () => Promise<void
 		}
 		el.textContent = text;
 		el.classList.toggle('daemonstale', daemonStale);
-		el.classList.toggle('stale', lastSuccessAt !== null && now - lastSuccessAt > 2 * intervalMs);
+		el.classList.toggle('stale', stale);
+		shownDaemonStale = daemonStale;
+		shownStale = stale;
 		el.classList.toggle('failed', failure !== null);
 	}
 

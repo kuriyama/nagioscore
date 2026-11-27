@@ -131,6 +131,71 @@ table.status td {
 	font-size: 9pt;
 	}
 
+/* webui/src/quickactions.ts: click a Hosts/Services row to select it; the
+   action bar is fixed to the viewport bottom so selecting never reflows
+   the table. The tint is an inset shadow so the row's own status color
+   still shows through. */
+tr.qaRow {
+	cursor: pointer;
+	}
+
+tr.qaSelected > td {
+	box-shadow: inset 0 0 0 9999px rgba(40, 110, 255, 0.28);
+	}
+
+/* A selected host (Services list host-name cell) is usually a vivid red
+   DOWN cell -- a full tint there makes the name hard to read, so lean on
+   the outline instead. */
+td.qaSelectedHost {
+	box-shadow: inset 0 0 0 9999px rgba(40, 110, 255, 0.12);
+	outline: 2px solid #2860d0;
+	outline-offset: -2px;
+	}
+
+.qaBar {
+	position: fixed;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	z-index: 900;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 12px;
+	padding: 6px 12px;
+	background: #f4f6fb;
+	border-top: 1px solid #99a;
+	box-shadow: 0 -2px 8px rgba(0, 0, 0, 0.15);
+	font-size: 9pt;
+	}
+
+.qaBar[hidden] {
+	display: none;
+	}
+
+.qaSummary {
+	flex: 1 1 20em;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 9pt;
+	}
+
+.qaButtons button {
+	margin-left: 4px;
+	font-size: 9pt;
+	}
+
+.qaButtons button.qaDefault {
+	font-weight: bold;
+	}
+
+/* Room for the bar, so it never covers the bottom pager. */
+body.qaActive {
+	padding-bottom: 3.5em;
+	}
+
 /* webui/src/modal.ts's generic dialog, used for the Acknowledge/Schedule
    Downtime forms. */
 .modalOverlay {

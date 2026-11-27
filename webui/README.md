@@ -34,15 +34,25 @@ choices, not bugs -- listed here so they don't get "fixed" back toward
 upstream by accident, and so the reasoning survives past the commit that
 introduced them.
 
-- **Inline "Ack"/"Downtime" quick-action links on every host/service row**
-  (`hosts.ts`/`services.ts`, `commands.ts`). Upstream's `status.cgi` list
-  only shows read-only status icons per row; acknowledging a problem or
-  scheduling downtime is done from `extinfo.cgi`'s per-object command
-  dropdown, one host/service at a time. This fork adds the two most
-  common actions directly to the list. "Downtime" is always shown
-  (you can pre-schedule maintenance on a healthy host too); "Ack" only
-  shows for an unhandled problem (down/unreachable/warning/critical/
-  unknown and not yet acknowledged).
+- **Row-click selection + action bar on Hosts/Services**
+  (`quickactions.ts`). Upstream's `status.cgi` list is read-only;
+  acknowledging is done one object at a time from `extinfo.cgi`. Here
+  clicking a row (anywhere but a link) selects it, and a bar fixed to the
+  bottom of the window offers `Ack 1d` (default, Enter / `a`), `Ack 7d`,
+  `Ack ∞`, `Re-check` (`r`, forced check; a host also re-checks all its
+  services) and `Ack…` (own comment/options). Quick acks are sticky, do
+  not notify, and use the comment `ok`. On the Services list the host
+  name cell selects the host when it is DOWN/UNREACHABLE, or that host's
+  listed problem services when it is UP (an ack on an UP host is
+  silently ignored by nagios). Nothing is added to the table itself.
+- **Acks can carry an expiry**, written into the ack comment as
+  `[until 2026-11-28T14:00+09:00]`. Nagios itself never expires an ack;
+  `contrib/check_ack_expiry` (installed as a plugin, run as an ordinary
+  service check every few minutes) removes acks past that time. Without
+  that service the marker is just text and the ack stays until recovery.
+  DELAY_*_NOTIFICATION was not used for the timed case because its
+  `next_notification` isn't kept in `retention.dat`, so a daemon
+  reload/restart silently undoes it.
 - **Commands commit directly, no confirmation page.** `commands.ts`
   submits to `cmd.cgi` with `cmd_mod=2` (commit) straight away, since the
   SPA already shows its own confirmation modal first. Upstream's normal

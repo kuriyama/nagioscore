@@ -2,6 +2,7 @@ import {
 	fetchHostStatusDetails,
 	fetchHostObjectDetails,
 	fetchHostGroups,
+	fetchAckComments,
 	extinfoHostUrl,
 	statusCgiHostUrl,
 	type HostStatusDetails,
@@ -13,8 +14,7 @@ import {
 } from './api';
 import { formatDuration, formatTimestamp } from './format';
 import { startAutoRefresh } from './refresh';
-import { promptAcknowledge, promptDowntime } from './actions';
-import { acknowledgeHost, scheduleHostDowntime } from './commands';
+import { QuickActions, ackIconTitle, buildAckExpiryMap, hostTarget, isSelectionClick, targetKey, type Target, type TargetState } from './quickactions';
 import { renderTotalsRow } from './statustotals';
 import { ListControls, compareText, setHighlightedText, type FilterField, type FilterQuery } from './listcontrols';
 
@@ -29,14 +29,6 @@ import { ListControls, compareText, setHighlightedText, type FilterField, type F
 // Matches sample-config/cgi.cfg.in's default refresh_rate=90 (used by
 // status.cgi/statusmap.cgi/extinfo.cgi/outages.cgi) for consistency.
 const REFRESH_INTERVAL_MS = 90_000;
-
-// Temporarily hidden: the Ack/Downtime quick-action links (Phase C-3) cost
-// this row a visual layout legacy never had, and were reported as too big a
-// density/layout difference on a real install. The feature itself is still
-// wanted (acknowledge/schedule downtime without leaving the list) -- this
-// just needs a lower-impact presentation before it comes back. Leaving the
-// rendering code in place (just not appended) rather than deleting it.
-const SHOW_QUICK_ACTIONS = false;
 
 const STATUS_LABEL: Record<HostStatusValue, string> = {
 	up: 'UP',
@@ -173,25 +165,13 @@ function icon(el: HTMLElement, src: string, alt: string, href?: string): void {
 	}
 }
 
-function actionLink(label: string, onClick: () => void): HTMLAnchorElement {
-	const a = document.createElement('a');
-	a.href = '#';
-	a.textContent = label;
-	a.className = 'actionLink';
-	a.addEventListener('click', (ev) => {
-		ev.preventDefault();
-		onClick();
-	});
-	return a;
-}
-
 function renderHostCell(
 	hostName: string,
 	status: HostStatusDetails,
 	obj: HostObjectDetails | undefined,
 	filter: FilterQuery,
-	onActionComplete: () => void,
-	setActionStatus: (msg: string) => void,
+	acknowledged: boolean,
+	ackExpiry: number | null | undefined,
 ): HTMLTableCellElement {
 	const td = document.createElement('td');
 	// cgi/status.c's show_host_detail() colors this cell with the plain
@@ -231,8 +211,8 @@ function renderHostCell(
 	// padding since the content is vertically centered in whatever height
 	// the row ends up at.
 	iconLine.style.whiteSpace = 'nowrap';
-	if (status.problem_has_been_acknowledged) {
-		icon(iconLine, 'ack.gif', 'This problem has been acknowledged');
+	if (acknowledged) {
+		icon(iconLine, 'ack.gif', ackIconTitle('This problem has been acknowledged', ackExpiry));
 	}
 	if (!status.notifications_enabled) {
 		icon(iconLine, 'ndisabled.gif', 'Notifications for this host have been disabled');
@@ -262,33 +242,6 @@ function renderHostCell(
 	icon(iconLine, 'status2.gif', 'View the status of all services for this host', statusCgiHostUrl(hostName));
 	row.appendChild(iconLine);
 
-	if (SHOW_QUICK_ACTIONS) {
-		const actionsLine = document.createElement('div');
-		const isProblem = status.status === 'down' || status.status === 'unreachable';
-		if (isProblem && !status.problem_has_been_acknowledged) {
-			actionsLine.appendChild(
-				actionLink('Ack', async () => {
-					const opts = await promptAcknowledge(`host ${hostName}`);
-					if (!opts) return;
-					const result = await acknowledgeHost(hostName, opts);
-					setActionStatus(result.message);
-					if (result.ok) onActionComplete();
-				}),
-			);
-			actionsLine.appendChild(document.createTextNode(' '));
-		}
-		actionsLine.appendChild(
-			actionLink('Downtime', async () => {
-				const opts = await promptDowntime(`host ${hostName}`);
-				if (!opts) return;
-				const result = await scheduleHostDowntime(hostName, opts);
-				setActionStatus(result.message);
-				if (result.ok) onActionComplete();
-			}),
-		);
-		row.appendChild(actionsLine);
-	}
-
 	return td;
 }
 
@@ -298,8 +251,8 @@ function renderTableBody(
 	objects: Record<string, HostObjectDetails>,
 	queryTime: number,
 	filter: FilterQuery,
-	onActionComplete: () => void,
-	setActionStatus: (msg: string) => void,
+	qa: QuickActions,
+	ackExpiry: Map<string, number | null>,
 ): void {
 	tbody.innerHTML = '';
 
@@ -309,14 +262,21 @@ function renderTableBody(
 		const obj = objects[hostName];
 
 		const row = document.createElement('tr');
-		row.appendChild(renderHostCell(hostName, status, obj, filter, onActionComplete, setActionStatus));
+		const target = hostTarget(hostName);
+		row.classList.add('qaRow');
+		if (qa.isSelected(target)) row.classList.add('qaSelected');
+		row.addEventListener('click', (ev) => {
+			if (isSelectionClick(ev)) qa.toggle(target);
+		});
+		const acknowledged = status.problem_has_been_acknowledged || qa.isPendingAck(target);
+		row.appendChild(renderHostCell(hostName, status, obj, filter, acknowledged, ackExpiry.get(targetKey(target))));
 
 		const statusCell = document.createElement('td');
 		statusCell.className = STATUS_CLASS[status.status];
 		setHighlightedText(statusCell, STATUS_LABEL[status.status], filter.highlightFor('status'));
 		row.appendChild(statusCell);
 
-		const bg = bgClass(status.status, status.problem_has_been_acknowledged, status.scheduled_downtime_depth > 0, zebraOdd);
+		const bg = bgClass(status.status, acknowledged, status.scheduled_downtime_depth > 0, zebraOdd);
 		if (status.status === 'up' || status.status === 'pending') {
 			zebraOdd = !zebraOdd;
 		}
@@ -381,6 +341,7 @@ export function renderHosts(container: HTMLElement, initialFilter: ProblemFilter
 	let currentObjects: Record<string, HostObjectDetails> = {};
 	let currentGroups: HostGroupDetails[] = [];
 	let currentQueryTime = 0;
+	let currentAckExpiry: Map<string, number | null> = new Map();
 
 	let headerCells: HTMLTableCellElement[] = [];
 	let tbody: HTMLTableSectionElement | null = null;
@@ -443,6 +404,14 @@ export function renderHosts(container: HTMLElement, initialFilter: ProblemFilter
 
 	const controls = new ListControls('hosts', FILTER_FIELDS, 'host:web -status:up', () => rerenderTable());
 
+	function stateOf(t: Target): TargetState | undefined {
+		const h = t.kind === 'host' ? currentHosts[t.host] : undefined;
+		if (!h) return undefined;
+		return { problem: h.status === 'down' || h.status === 'unreachable', acknowledged: h.problem_has_been_acknowledged };
+	}
+
+	const qa = new QuickActions(stateOf, () => rerenderTable(), () => void load(false), setActionStatus);
+
 	function setActionStatus(msg: string): void {
 		if (actionStatusEl) {
 			actionStatusEl.textContent = msg;
@@ -458,7 +427,7 @@ export function renderHosts(container: HTMLElement, initialFilter: ProblemFilter
 		const matched = filter.empty ? scoped : scoped.filter(([hostName, status]) => filter.matches(haystack(hostName, status)));
 		const page = controls.slice(matched);
 		if (tbody) {
-			renderTableBody(tbody, page.items, currentObjects, currentQueryTime, filter, () => void load(false), setActionStatus);
+			renderTableBody(tbody, page.items, currentObjects, currentQueryTime, filter, qa, currentAckExpiry);
 		}
 		if (heading) {
 			heading.textContent = filter.empty ? `Hosts (${scoped.length})` : `Hosts (${matched.length} of ${scoped.length})`;
@@ -509,18 +478,20 @@ export function renderHosts(container: HTMLElement, initialFilter: ProblemFilter
 		let statusResult;
 		let objects;
 		let groups;
+		let ackComments;
 		try {
 			// objectjson.cgi's notes_url/action_url/icon_image and hostgroup
 			// membership only change on a config reload -- unlike status, no
 			// need to refetch them on every 90s auto-refresh tick.
 			if (initial) {
-				[statusResult, objects, groups] = await Promise.all([
+				[statusResult, objects, groups, ackComments] = await Promise.all([
 					fetchHostStatusDetails(problemFilter, scope),
 					fetchHostObjectDetails(),
 					fetchHostGroups(),
+					fetchAckComments(),
 				]);
 			} else {
-				statusResult = await fetchHostStatusDetails(problemFilter, scope);
+				[statusResult, ackComments] = await Promise.all([fetchHostStatusDetails(problemFilter, scope), fetchAckComments()]);
 				objects = currentObjects;
 				groups = currentGroups;
 			}
@@ -540,6 +511,7 @@ export function renderHosts(container: HTMLElement, initialFilter: ProblemFilter
 		if (!initial && seq !== loadSeq) return;
 
 		currentHosts = statusResult.hosts;
+		currentAckExpiry = buildAckExpiryMap(ackComments);
 		dataVersion++;
 		haystacks.clear();
 		currentTotals = statusResult.totals;
@@ -649,6 +621,7 @@ export function renderHosts(container: HTMLElement, initialFilter: ProblemFilter
 		// scope and fresh status data, so a sort-column click shouldn't
 		// cost another statusjson.cgi request.
 		renderTotalsPanel();
+		qa.sync();
 		rerenderTable();
 	}
 
@@ -656,6 +629,7 @@ export function renderHosts(container: HTMLElement, initialFilter: ProblemFilter
 
 	return () => {
 		controls.destroy();
+		qa.destroy();
 		refresher.stop();
 	};
 }

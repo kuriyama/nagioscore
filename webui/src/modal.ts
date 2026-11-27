@@ -134,6 +134,11 @@ export function openModal(title: string, fields: ModalField[], submitLabel = 'Su
 			close(result);
 		});
 
-		(inputs.get(fields[0]?.name) as HTMLElement | undefined)?.focus();
+		const first = inputs.get(fields[0]?.name);
+		first?.focus();
+		// A prefilled first field (e.g. the ack comment's "ok") is usually
+		// either kept as-is (just press Enter) or replaced outright.
+		if (first instanceof HTMLInputElement && first.type === 'text') first.select();
+		else if (first instanceof HTMLTextAreaElement) first.select();
 	});
 }

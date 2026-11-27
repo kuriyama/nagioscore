@@ -4,6 +4,7 @@ import {
 	fetchServiceGroups,
 	fetchHostFlagStatus,
 	fetchHostObjectDetails,
+	fetchAckComments,
 	extinfoHostUrl,
 	extinfoServiceUrl,
 	type ServiceStatusEntry,
@@ -19,8 +20,17 @@ import {
 } from './api';
 import { formatDuration, formatTimestamp } from './format';
 import { startAutoRefresh } from './refresh';
-import { promptAcknowledge, promptDowntime } from './actions';
-import { acknowledgeService, scheduleServiceDowntime } from './commands';
+import {
+	QuickActions,
+	ackIconTitle,
+	buildAckExpiryMap,
+	hostTarget,
+	isSelectionClick,
+	serviceTarget,
+	targetKey,
+	type Target,
+	type TargetState,
+} from './quickactions';
 import { renderTotalsRow } from './statustotals';
 import { ListControls, compareText, setHighlightedText, type FilterField, type FilterQuery } from './listcontrols';
 
@@ -33,9 +43,6 @@ import { ListControls, compareText, setHighlightedText, type FilterField, type F
 
 // Matches sample-config/cgi.cfg.in's default refresh_rate=90, same as hosts.ts.
 const REFRESH_INTERVAL_MS = 90_000;
-
-// See hosts.ts's identical constant for why.
-const SHOW_QUICK_ACTIONS = false;
 
 const STATUS_LABEL: Record<ServiceStatusValue, string> = {
 	ok: 'OK',
@@ -198,16 +205,13 @@ function icon(el: HTMLElement, src: string, alt: string, href?: string): void {
 	}
 }
 
-function actionLink(label: string, onClick: () => void): HTMLAnchorElement {
-	const a = document.createElement('a');
-	a.href = '#';
-	a.textContent = label;
-	a.className = 'actionLink';
-	a.addEventListener('click', (ev) => {
-		ev.preventDefault();
-		onClick();
-	});
-	return a;
+/** What renderTableBody needs for row selection (see quickactions.ts). */
+interface RowContext {
+	qa: QuickActions;
+	/** targetKey -> ack expiry (ms, or null = none); absent = no ack comment seen */
+	ackExpiry: Map<string, number | null>;
+	/** Click on a host-name cell: the view decides what that selects. */
+	onHostCell: (hostName: string) => void;
 }
 
 /**
@@ -233,12 +237,15 @@ function renderHostGroupCell(
 	hostObj: HostObjectDetails | undefined,
 	zebraOdd: boolean,
 	filter: FilterQuery,
+	ctx: RowContext,
 ): HTMLTableCellElement {
 	const td = document.createElement('td');
+	const target = hostTarget(hostName);
+	if (ctx.qa.isSelected(target)) td.classList.add('qaSelectedHost');
 	if (hostStatus && (hostStatus.status === 'down' || hostStatus.status === 'unreachable')) {
-		td.className = HOST_STATUS_CLASS[hostStatus.status];
+		td.classList.add(HOST_STATUS_CLASS[hostStatus.status]);
 	} else {
-		td.className = zebraOdd ? 'statusOdd' : 'statusEven';
+		td.classList.add(zebraOdd ? 'statusOdd' : 'statusEven');
 	}
 
 	const row = document.createElement('div');
@@ -264,8 +271,8 @@ function renderHostGroupCell(
 		// the content is vertically centered within whatever height the
 		// row ends up at).
 		iconLine.style.whiteSpace = 'nowrap';
-		if (hostStatus.problem_has_been_acknowledged) {
-			icon(iconLine, 'ack.gif', 'This host problem has been acknowledged');
+		if (hostStatus.problem_has_been_acknowledged || ctx.qa.isPendingAck(target)) {
+			icon(iconLine, 'ack.gif', ackIconTitle('This host problem has been acknowledged', ctx.ackExpiry.get(targetKey(target))));
 		}
 		if (!hostStatus.notifications_enabled) {
 			icon(iconLine, 'ndisabled.gif', 'Notifications for this host have been disabled');
@@ -301,8 +308,8 @@ function renderServiceCell(
 	obj: ServiceObjectDetails | undefined,
 	bg: string,
 	filter: FilterQuery,
-	onActionComplete: () => void,
-	setActionStatus: (msg: string) => void,
+	acknowledged: boolean,
+	ackExpiry: number | null | undefined,
 ): HTMLTableCellElement {
 	const td = document.createElement('td');
 	// cgi/status.c's show_service_detail() colors the service name cell
@@ -333,8 +340,8 @@ function renderServiceCell(
 	// wrap, even though the name link next to it may.
 	iconLine.style.whiteSpace = 'nowrap';
 	const s = entry.status;
-	if (s.problem_has_been_acknowledged) {
-		icon(iconLine, 'ack.gif', 'This problem has been acknowledged');
+	if (acknowledged) {
+		icon(iconLine, 'ack.gif', ackIconTitle('This problem has been acknowledged', ackExpiry));
 	}
 	if (!s.notifications_enabled) {
 		icon(iconLine, 'ndisabled.gif', 'Notifications for this service have been disabled');
@@ -361,33 +368,6 @@ function renderServiceCell(
 	}
 	row.appendChild(iconLine);
 
-	if (SHOW_QUICK_ACTIONS) {
-		const actionsLine = document.createElement('div');
-		const isProblem = s.status === 'warning' || s.status === 'critical' || s.status === 'unknown';
-		if (isProblem && !s.problem_has_been_acknowledged) {
-			actionsLine.appendChild(
-				actionLink('Ack', async () => {
-					const opts = await promptAcknowledge(`service ${entry.description} on ${entry.hostName}`);
-					if (!opts) return;
-					const result = await acknowledgeService(entry.hostName, entry.description, opts);
-					setActionStatus(result.message);
-					if (result.ok) onActionComplete();
-				}),
-			);
-			actionsLine.appendChild(document.createTextNode(' '));
-		}
-		actionsLine.appendChild(
-			actionLink('Downtime', async () => {
-				const opts = await promptDowntime(`service ${entry.description} on ${entry.hostName}`);
-				if (!opts) return;
-				const result = await scheduleServiceDowntime(entry.hostName, entry.description, opts);
-				setActionStatus(result.message);
-				if (result.ok) onActionComplete();
-			}),
-		);
-		row.appendChild(actionsLine);
-	}
-
 	return td;
 }
 
@@ -399,8 +379,7 @@ function renderTableBody(
 	filter: FilterQuery,
 	hostStatus: Record<string, HostFlagStatus>,
 	hostObjects: Record<string, HostObjectDetails>,
-	onActionComplete: () => void,
-	setActionStatus: (msg: string) => void,
+	ctx: RowContext,
 ): void {
 	tbody.innerHTML = '';
 
@@ -427,6 +406,10 @@ function renderTableBody(
 		lastHostName = entry.hostName;
 
 		const row = document.createElement('tr');
+		const target = serviceTarget(entry.hostName, entry.description);
+		row.classList.add('qaRow');
+		if (ctx.qa.isSelected(target)) row.classList.add('qaSelected');
+		const acknowledged = s.problem_has_been_acknowledged || ctx.qa.isPendingAck(target);
 
 		// cgi/status.c's show_service_detail() only gives the vivid
 		// status_class (statusOK/statusWARNING/...) to the actual Status
@@ -434,15 +417,21 @@ function renderTableBody(
 		// zebra-or-ack/downtime-aware status_bg_class instead (and the
 		// collapsed host-group cell is plain zebra unless the HOST itself
 		// is down/unreachable) -- see renderHostGroupCell.
-		const bg = bgClass(s.status, s.problem_has_been_acknowledged, s.scheduled_downtime_depth > 0, zebraOdd);
+		const bg = bgClass(s.status, acknowledged, s.scheduled_downtime_depth > 0, zebraOdd);
 
-		if (isNewHostGroup) {
-			row.appendChild(renderHostGroupCell(entry.hostName, hostStatus[entry.hostName], hostObjects[entry.hostName], zebraOdd, filter));
-		} else {
-			row.appendChild(document.createElement('td'));
-		}
+		// Only the cell actually showing the host name acts as "the host";
+		// the blank ones under it belong to their service rows.
+		const hostCell = isNewHostGroup
+			? renderHostGroupCell(entry.hostName, hostStatus[entry.hostName], hostObjects[entry.hostName], zebraOdd, filter, ctx)
+			: document.createElement('td');
+		row.appendChild(hostCell);
+		row.addEventListener('click', (ev) => {
+			if (!isSelectionClick(ev)) return;
+			if (isNewHostGroup && hostCell.contains(ev.target as Node)) ctx.onHostCell(entry.hostName);
+			else ctx.qa.toggle(target);
+		});
 
-		row.appendChild(renderServiceCell(entry, obj, bg, filter, onActionComplete, setActionStatus));
+		row.appendChild(renderServiceCell(entry, obj, bg, filter, acknowledged, ctx.ackExpiry.get(targetKey(target))));
 
 		const statusCell = document.createElement('td');
 		statusCell.className = STATUS_CLASS[s.status];
@@ -520,6 +509,11 @@ export function renderServices(container: HTMLElement, initialFilter: ProblemFil
 	let currentHostStatus: Record<string, HostFlagStatus> = {};
 	let currentHostObjects: Record<string, HostObjectDetails> = {};
 	let currentQueryTime = 0;
+	let currentAckExpiry: Map<string, number | null> = new Map();
+	let serviceIndex: Map<string, ServiceStatusEntry> = new Map();
+	// The filtered (all pages) list the table was last rendered from --
+	// what a host-cell click selects services out of.
+	let lastMatched: ServiceStatusEntry[] = [];
 
 	let headerCells: HTMLTableCellElement[] = [];
 	let tbody: HTMLTableSectionElement | null = null;
@@ -604,6 +598,44 @@ export function renderServices(container: HTMLElement, initialFilter: ProblemFil
 		}
 	}
 
+	function stateOf(t: Target): TargetState | undefined {
+		if (t.kind === 'host') {
+			const h = currentHostStatus[t.host];
+			if (!h) return undefined;
+			return { problem: h.status === 'down' || h.status === 'unreachable', acknowledged: h.problem_has_been_acknowledged };
+		}
+		const e = serviceIndex.get(serviceKey(t.host, t.service));
+		if (!e) return undefined;
+		const st = e.status.status;
+		return { problem: st === 'warning' || st === 'critical' || st === 'unknown', acknowledged: e.status.problem_has_been_acknowledged };
+	}
+
+	const qa = new QuickActions(stateOf, () => rerenderTable(), () => void load(false), setActionStatus);
+
+	/**
+	 * Clicking the host name cell: a DOWN/UNREACHABLE host is selected as
+	 * the host itself (acking it is what silences it -- its services'
+	 * notifications are already suppressed while it's down). An UP host
+	 * can't be acknowledged at all (nagios silently ignores it), so "it's
+	 * really the host" then means its listed problem services instead.
+	 */
+	function onHostCell(hostName: string): void {
+		const h = currentHostStatus[hostName];
+		if (h && (h.status === 'down' || h.status === 'unreachable')) {
+			qa.toggle(hostTarget(hostName));
+			return;
+		}
+		const services = lastMatched.filter((e) => {
+			if (e.hostName !== hostName) return false;
+			const st = stateOf(serviceTarget(e.hostName, e.description));
+			return st && st.problem && !st.acknowledged;
+		});
+		// Nothing to ack (e.g. All Services view, host fully OK): select
+		// every listed service instead, e.g. for a Re-check.
+		const pick = services.length > 0 ? services : lastMatched.filter((e) => e.hostName === hostName);
+		qa.toggleAll(pick.map((e) => serviceTarget(e.hostName, e.description)));
+	}
+
 	function rerenderTable(): void {
 		const memberFilter = currentMemberFilter();
 		const scoped = sortedEntries().filter(
@@ -613,19 +645,14 @@ export function renderServices(container: HTMLElement, initialFilter: ProblemFil
 		);
 		const filter = controls.filter();
 		const matched = filter.empty ? scoped : scoped.filter((e) => filter.matches(haystack(e)));
+		lastMatched = matched;
 		const page = controls.slice(matched);
 		if (tbody) {
-			renderTableBody(
-				tbody,
-				page.items,
-				currentObjects,
-				currentQueryTime,
-				filter,
-				currentHostStatus,
-				currentHostObjects,
-				() => void load(false),
-				setActionStatus,
-			);
+			renderTableBody(tbody, page.items, currentObjects, currentQueryTime, filter, currentHostStatus, currentHostObjects, {
+				qa,
+				ackExpiry: currentAckExpiry,
+				onHostCell,
+			});
 		}
 		if (heading) {
 			heading.textContent = filter.empty ? `Services (${scoped.length})` : `Services (${matched.length} of ${scoped.length})`;
@@ -677,6 +704,7 @@ export function renderServices(container: HTMLElement, initialFilter: ProblemFil
 		let groups;
 		let hostStatusResult;
 		let hostObjects;
+		let ackComments;
 		try {
 			// objectjson.cgi's notes_url/action_url/icon_image and the
 			// servicegroup membership list only change when the Nagios config
@@ -688,15 +716,20 @@ export function renderServices(container: HTMLElement, initialFilter: ProblemFil
 			// see that file's fix) on a large deployment. Same reasoning for
 			// the host object details used by the collapsed host-group cell.
 			if (initial) {
-				[statusResult, objects, groups, hostStatusResult, hostObjects] = await Promise.all([
+				[statusResult, objects, groups, hostStatusResult, hostObjects, ackComments] = await Promise.all([
 					fetchServiceStatusDetails(problemFilter, scope),
 					fetchServiceObjectDetails(),
 					fetchServiceGroups(),
 					fetchHostFlagStatus(),
 					fetchHostObjectDetails(),
+					fetchAckComments(),
 				]);
 			} else {
-				[statusResult, hostStatusResult] = await Promise.all([fetchServiceStatusDetails(problemFilter, scope), fetchHostFlagStatus()]);
+				[statusResult, hostStatusResult, ackComments] = await Promise.all([
+					fetchServiceStatusDetails(problemFilter, scope),
+					fetchHostFlagStatus(),
+					fetchAckComments(),
+				]);
 				objects = currentObjects;
 				groups = currentGroups;
 				hostObjects = currentHostObjects;
@@ -716,6 +749,8 @@ export function renderServices(container: HTMLElement, initialFilter: ProblemFil
 		if (!initial && seq !== loadSeq) return;
 
 		currentServices = statusResult.services;
+		serviceIndex = new Map(currentServices.map((e) => [serviceKey(e.hostName, e.description), e]));
+		currentAckExpiry = buildAckExpiryMap(ackComments);
 		dataVersion++;
 		haystacks = new WeakMap();
 		currentServiceTotals = statusResult.totals?.service ?? null;
@@ -827,6 +862,7 @@ export function renderServices(container: HTMLElement, initialFilter: ProblemFil
 		// scope and fresh status data, so a sort-column click shouldn't
 		// cost another statusjson.cgi request.
 		renderTotalsPanel();
+		qa.sync();
 		rerenderTable();
 	}
 
@@ -834,6 +870,7 @@ export function renderServices(container: HTMLElement, initialFilter: ProblemFil
 
 	return () => {
 		controls.destroy();
+		qa.destroy();
 		refresher.stop();
 	};
 }

@@ -673,6 +673,19 @@ export async function fetchComments(): Promise<CommentEntry[]> {
 	return Object.values(data.commentlist ?? {});
 }
 
+/** Acknowledgement comments only -- the lists read their "[until ...]"
+    expiry markers (see quickactions.ts). Server-side entrytypes= keeps
+    this small next to the user/downtime comments a busy install piles up. */
+export async function fetchAckComments(): Promise<CommentEntry[]> {
+	const data = await fetchJson<CommentListData>('statusjson.cgi', {
+		query: 'commentlist',
+		details: 'true',
+		formatoptions: 'enumerate',
+		entrytypes: 'acknowledgement',
+	});
+	return Object.values(data.commentlist ?? {});
+}
+
 /** cgi/jsonutils.c's svm_downtime_types (the "any" value is a query filter
     option, never actually present on a real downtime object). */
 export type DowntimeType = 'host' | 'service';

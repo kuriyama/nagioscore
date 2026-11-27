@@ -11,12 +11,15 @@ import { cgiUrl, getCurrentUser } from './api';
 
 const CMD_DEL_HOST_COMMENT = 2;
 const CMD_DEL_SVC_COMMENT = 4;
+const CMD_SCHEDULE_SVC_CHECK = 7;
+const CMD_SCHEDULE_HOST_SVC_CHECKS = 17;
 const CMD_ACKNOWLEDGE_HOST_PROBLEM = 33;
 const CMD_ACKNOWLEDGE_SVC_PROBLEM = 34;
 const CMD_SCHEDULE_HOST_DOWNTIME = 55;
 const CMD_SCHEDULE_SVC_DOWNTIME = 56;
 const CMD_DEL_HOST_DOWNTIME = 78;
 const CMD_DEL_SVC_DOWNTIME = 79;
+const CMD_SCHEDULE_HOST_CHECK = 96;
 
 export interface CommandResult {
 	ok: boolean;
@@ -115,7 +118,10 @@ export interface DowntimeOptions {
  * change accordingly.
  */
 function formatUsDateTime(datetimeLocal: string): string {
-	const d = new Date(datetimeLocal);
+	return usDateTime(new Date(datetimeLocal));
+}
+
+function usDateTime(d: Date): string {
 	const pad = (n: number) => String(n).padStart(2, '0');
 	return `${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
@@ -183,4 +189,28 @@ export function deleteHostDowntime(downtimeId: number): Promise<CommandResult> {
 
 export function deleteServiceDowntime(downtimeId: number): Promise<CommandResult> {
 	return submitCommand({ cmd_typ: String(CMD_DEL_SVC_DOWNTIME), cmd_mod: '2', down_id: String(downtimeId) });
+}
+
+/**
+ * "Check now": cmd.cgi turns CMD_SCHEDULE_{SVC,HOST}_CHECK /
+ * CMD_SCHEDULE_HOST_SVC_CHECKS into their FORCED_ variants when
+ * force_check is set (cgi/cmd.c's commit_command()), so the check runs
+ * even outside its check_period or with active checks disabled -- the
+ * point here is "it's fixed, look again", not normal scheduling.
+ */
+function checkNowFields(): Record<string, string> {
+	return { cmd_mod: '2', start_time: usDateTime(new Date()), force_check: 'on' };
+}
+
+export function checkServiceNow(host: string, service: string): Promise<CommandResult> {
+	return submitCommand({ cmd_typ: String(CMD_SCHEDULE_SVC_CHECK), host, service, ...checkNowFields() });
+}
+
+export function checkHostNow(host: string): Promise<CommandResult> {
+	return submitCommand({ cmd_typ: String(CMD_SCHEDULE_HOST_CHECK), host, ...checkNowFields() });
+}
+
+/** Every service on the host (not the host itself -- see checkHostNow). */
+export function checkHostServicesNow(host: string): Promise<CommandResult> {
+	return submitCommand({ cmd_typ: String(CMD_SCHEDULE_HOST_SVC_CHECKS), host, ...checkNowFields() });
 }

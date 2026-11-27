@@ -27,6 +27,13 @@ import { openModal } from './modal';
  * alternative but its next_notification isn't kept in retention.dat, so any
  * daemon reload silently undoes it; an ack and its comment survive reloads,
  * and a sticky ack still ends by itself on recovery.
+ *
+ * Keyboard: j/k move a row cursor, x or Space toggles the cursor row
+ * (Shift+X: the same as clicking its host cell, Services list only),
+ * Enter/a = the default ack, r = Re-check, Esc clears the selection
+ * (then the cursor). The cursor is kept by target, so it survives the
+ * auto-refresh; if its row drops out (e.g. just acked out of Unhandled) it
+ * moves to whatever row now sits at the same position.
  */
 
 export type Target = { kind: 'host'; host: string } | { kind: 'service'; host: string; service: string };
@@ -172,6 +179,10 @@ export class QuickActions {
 	private readonly customAckButton: HTMLButtonElement;
 	private readonly checkButton: HTMLButtonElement;
 	private busy = false;
+	private cursorKey: string | null = null;
+	/** Row position of the cursor, for when its target leaves the list. */
+	private cursorIndex = 0;
+	private readonly rowTargets = new WeakMap<Element, Target>();
 
 	/**
 	 * @param stateOf the target's state in the view's current data (undefined
@@ -186,6 +197,8 @@ export class QuickActions {
 		private readonly rerender: () => void,
 		private readonly reload: () => void,
 		private readonly setStatus: (msg: string) => void,
+		/** Shift+X on the cursor row: the view's host-cell action, if any. */
+		private readonly onHostKey?: (hostName: string) => void,
 	) {
 		this.bar = document.createElement('div');
 		this.bar.className = 'qaBar';
@@ -242,6 +255,65 @@ export class QuickActions {
 	isPendingAck(t: Target): boolean {
 		const pending = this.pendingAck.get(targetKey(t));
 		return pending !== undefined && pending.until > Date.now();
+	}
+
+	/**
+	 * Mark up a freshly built list row: selection/cursor classes, and a
+	 * click handler that moves the cursor there. Call before adding the
+	 * view's own click handler (which may rerender), so the cursor has
+	 * already moved by then.
+	 */
+	decorate(row: HTMLTableRowElement, t: Target): void {
+		const key = targetKey(t);
+		this.rowTargets.set(row, t);
+		row.dataset.qaKey = key;
+		row.classList.add('qaRow');
+		if (this.selected.has(key)) row.classList.add('qaSelected');
+		if (key === this.cursorKey) row.classList.add('qaCursor');
+		row.addEventListener('click', (ev) => {
+			if (isSelectionClick(ev)) this.setCursor(row, false);
+		});
+	}
+
+	/** Call after the view has (re)built its rows. */
+	afterRender(): void {
+		if (this.cursorKey === null) return;
+		const rows = this.rows();
+		const i = rows.findIndex((r) => r.dataset.qaKey === this.cursorKey);
+		if (i >= 0) {
+			this.cursorIndex = i;
+		} else if (rows.length > 0) {
+			this.setCursor(rows[Math.min(this.cursorIndex, rows.length - 1)], false);
+		}
+	}
+
+	private rows(): HTMLTableRowElement[] {
+		return Array.from(document.querySelectorAll<HTMLTableRowElement>('tr.qaRow'));
+	}
+
+	private setCursor(row: HTMLTableRowElement, scroll: boolean): void {
+		document.querySelectorAll('tr.qaCursor').forEach((r) => r.classList.remove('qaCursor'));
+		row.classList.add('qaCursor');
+		this.cursorKey = row.dataset.qaKey ?? null;
+		this.cursorIndex = Math.max(0, this.rows().indexOf(row));
+		if (scroll) row.scrollIntoView({ block: 'nearest' });
+	}
+
+	private moveCursor(delta: number): void {
+		const rows = this.rows();
+		if (rows.length === 0) return;
+		const i = rows.findIndex((r) => r.classList.contains('qaCursor'));
+		const next = i < 0 ? (delta > 0 ? 0 : rows.length - 1) : Math.max(0, Math.min(rows.length - 1, i + delta));
+		this.setCursor(rows[next], true);
+	}
+
+	private cursorRow(): HTMLTableRowElement | null {
+		return document.querySelector<HTMLTableRowElement>('tr.qaRow.qaCursor');
+	}
+
+	private clearCursor(): void {
+		this.cursorKey = null;
+		document.querySelectorAll('tr.qaCursor').forEach((r) => r.classList.remove('qaCursor'));
 	}
 
 	toggle(t: Target): void {
@@ -320,11 +392,33 @@ export class QuickActions {
 	}
 
 	private readonly onKeydown = (ev: KeyboardEvent): void => {
-		if (this.selected.size === 0 || this.busy) return;
+		if (this.busy) return;
 		if (document.querySelector('.modalOverlay')) return;
 		if (ev.ctrlKey || ev.metaKey || ev.altKey || isEditable(ev.target)) return;
-		// Enter on a focused link/button keeps its normal meaning.
+		// Enter/Space on a focused link/button keep their normal meaning.
 		const onBody = !(ev.target instanceof HTMLElement) || ev.target === document.body;
+		if (ev.key === 'j' || ev.key === 'k') {
+			ev.preventDefault();
+			this.moveCursor(ev.key === 'j' ? 1 : -1);
+			return;
+		}
+		if (ev.key === 'x' || ev.key === 'X' || (ev.key === ' ' && onBody)) {
+			const row = this.cursorRow();
+			const t = row && this.rowTargets.get(row);
+			if (!t) return;
+			ev.preventDefault();
+			if (ev.key === 'X') {
+				if (this.onHostKey) this.onHostKey(t.host);
+			} else {
+				this.toggle(t);
+			}
+			return;
+		}
+		if (ev.key === 'Escape' && this.selected.size === 0) {
+			this.clearCursor();
+			return;
+		}
+		if (this.selected.size === 0) return;
 		if (ev.key === 'Escape') {
 			this.clear();
 		} else if (ev.key === 'a' || (ev.key === 'Enter' && onBody)) {

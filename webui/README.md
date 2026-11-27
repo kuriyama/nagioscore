@@ -45,6 +45,9 @@ introduced them.
   name cell selects the host when it is DOWN/UNREACHABLE, or that host's
   listed problem services when it is UP (an ack on an UP host is
   silently ignored by nagios). Nothing is added to the table itself.
+  Keyboard: `j`/`k` move a row cursor, `x` or Space toggles the cursor
+  row, Shift+`X` acts like clicking its host cell (Services list), Esc
+  clears the selection and then the cursor.
 - **Acks can carry an expiry**, written into the ack comment as
   `[until 2026-11-28T14:00+09:00]`. Nagios itself never expires an ack;
   `contrib/check_ack_expiry` (installed as a plugin, run as an ordinary

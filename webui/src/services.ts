@@ -407,8 +407,7 @@ function renderTableBody(
 
 		const row = document.createElement('tr');
 		const target = serviceTarget(entry.hostName, entry.description);
-		row.classList.add('qaRow');
-		if (ctx.qa.isSelected(target)) row.classList.add('qaSelected');
+		ctx.qa.decorate(row, target);
 		const acknowledged = s.problem_has_been_acknowledged || ctx.qa.isPendingAck(target);
 
 		// cgi/status.c's show_service_detail() only gives the vivid
@@ -610,7 +609,7 @@ export function renderServices(container: HTMLElement, initialFilter: ProblemFil
 		return { problem: st === 'warning' || st === 'critical' || st === 'unknown', acknowledged: e.status.problem_has_been_acknowledged };
 	}
 
-	const qa = new QuickActions(stateOf, () => rerenderTable(), () => void load(false), setActionStatus);
+	const qa = new QuickActions(stateOf, () => rerenderTable(), () => void load(false), setActionStatus, onHostCell);
 
 	/**
 	 * Clicking the host name cell: a DOWN/UNREACHABLE host is selected as
@@ -653,6 +652,7 @@ export function renderServices(container: HTMLElement, initialFilter: ProblemFil
 				ackExpiry: currentAckExpiry,
 				onHostCell,
 			});
+			qa.afterRender();
 		}
 		if (heading) {
 			heading.textContent = filter.empty ? `Services (${scoped.length})` : `Services (${matched.length} of ${scoped.length})`;

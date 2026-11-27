@@ -263,8 +263,7 @@ function renderTableBody(
 
 		const row = document.createElement('tr');
 		const target = hostTarget(hostName);
-		row.classList.add('qaRow');
-		if (qa.isSelected(target)) row.classList.add('qaSelected');
+		qa.decorate(row, target);
 		row.addEventListener('click', (ev) => {
 			if (isSelectionClick(ev)) qa.toggle(target);
 		});
@@ -428,6 +427,7 @@ export function renderHosts(container: HTMLElement, initialFilter: ProblemFilter
 		const page = controls.slice(matched);
 		if (tbody) {
 			renderTableBody(tbody, page.items, currentObjects, currentQueryTime, filter, qa, currentAckExpiry);
+			qa.afterRender();
 		}
 		if (heading) {
 			heading.textContent = filter.empty ? `Hosts (${scoped.length})` : `Hosts (${matched.length} of ${scoped.length})`;

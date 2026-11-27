@@ -1,0 +1,195 @@
+#!/usr/bin/python3 -I
+"""
+check_ack_expiry - remove acknowledgements whose comment carries an expiry
+
+Nagios 4.4 acknowledgements never expire on their own. The webui's list
+quick actions ("Ack 1d" / "Ack 7d") write the expiry into the ack comment
+as a marker:
+
+    ok [until 2026-11-28T14:00+09:00]
+
+Run this as an ordinary Nagios service check (every few minutes). It reads
+status.dat, finds acknowledged hosts/services whose *newest* ack comment
+has an expiry marker in the past, and submits REMOVE_HOST_ACKNOWLEDGEMENT /
+REMOVE_SVC_ACKNOWLEDGEMENT to the external command file. An ack without a
+marker (or re-acked later without one) is left alone.
+
+Why not DELAY_*_NOTIFICATION: its next_notification is not kept in
+retention.dat, so any daemon reload/restart silently undoes it. An ack and
+its (even non-persistent) comment survive reloads, and a sticky ack still
+ends by itself when the problem recovers.
+
+Example object config:
+
+    define command {
+        command_name  check_ack_expiry
+        command_line  $USER1$/check_ack_expiry
+    }
+    define service {
+        host_name            localhost
+        service_description  Ack expiry
+        check_command        check_ack_expiry
+        check_interval       5
+        ...
+    }
+
+Exit codes follow the plugin convention: 0 OK, 2 CRITICAL (could not
+submit commands), 3 UNKNOWN (could not read config/status).
+"""
+
+import argparse
+import datetime
+import os
+import re
+import sys
+import time
+
+OK, WARNING, CRITICAL, UNKNOWN = 0, 1, 2, 3
+ACK_COMMENT = '4'  # ACKNOWLEDGEMENT_COMMENT in include/comments.h
+
+MARKER_RE = re.compile(
+    r'\[until (\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::(\d\d))?\s*(Z|[+-]\d\d:?\d\d)?\]'
+)
+
+
+def parse_expiry(comment):
+    """Epoch seconds of the last [until ...] marker in comment, or None."""
+    matches = list(MARKER_RE.finditer(comment))
+    if not matches:
+        return None
+    y, mo, d, h, mi, s, tz = matches[-1].groups()
+    try:
+        naive = datetime.datetime(int(y), int(mo), int(d), int(h), int(mi), int(s or 0))
+    except ValueError:
+        return None
+    if tz is None:
+        # No offset: the server's local time.
+        return time.mktime(naive.timetuple())
+    if tz == 'Z':
+        offset = datetime.timedelta(0)
+    else:
+        sign = -1 if tz[0] == '-' else 1
+        digits = tz[1:].replace(':', '')
+        offset = sign * datetime.timedelta(hours=int(digits[:2]), minutes=int(digits[2:]))
+    return naive.replace(tzinfo=datetime.timezone(offset)).timestamp()
+
+
+def read_main_config(path):
+    values = {}
+    with open(path, encoding='utf-8', errors='replace') as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith('#') or '=' not in line:
+                continue
+            key, val = line.split('=', 1)
+            values.setdefault(key.strip(), val.strip())
+    return values
+
+
+def read_status(path):
+    """Yield (block_type, {key: value}) for every block in status.dat."""
+    block_type = None
+    fields = {}
+    with open(path, encoding='utf-8', errors='replace') as f:
+        for raw in f:
+            line = raw.strip()
+            if block_type is None:
+                if line.endswith('{'):
+                    block_type = line[:-1].strip()
+                    fields = {}
+            elif line == '}':
+                yield block_type, fields
+                block_type = None
+            elif '=' in line:
+                key, val = line.split('=', 1)
+                fields[key] = val
+
+
+def find_expired(status_path, now):
+    acked = set()
+    newest = {}  # key -> (entry_time, comment_id, comment_data)
+    for block, f in read_status(status_path):
+        if block == 'hoststatus' and f.get('problem_has_been_acknowledged') == '1':
+            acked.add((f['host_name'], None))
+        elif block == 'servicestatus' and f.get('problem_has_been_acknowledged') == '1':
+            acked.add((f['host_name'], f['service_description']))
+        elif block in ('hostcomment', 'servicecomment') and f.get('entry_type') == ACK_COMMENT:
+            key = (f['host_name'], f.get('service_description') if block == 'servicecomment' else None)
+            rank = (int(f.get('entry_time', '0')), int(f.get('comment_id', '0')))
+            if key not in newest or rank > newest[key][0]:
+                newest[key] = (rank, f.get('comment_data', ''))
+
+    with_expiry = 0
+    expired = []
+    for key in sorted(acked, key=lambda k: (k[0], k[1] or '')):
+        if key not in newest:
+            continue
+        until = parse_expiry(newest[key][1])
+        if until is None:
+            continue
+        with_expiry += 1
+        if until <= now:
+            expired.append((key, until))
+    return with_expiry, expired
+
+
+def main():
+    ap = argparse.ArgumentParser(description='Remove Nagios acknowledgements past their [until ...] expiry.')
+    ap.add_argument('-c', '--config', default='/etc/nagios/nagios.cfg', help='main nagios.cfg (default: %(default)s)')
+    ap.add_argument('--status-file', help='override status_file from nagios.cfg')
+    ap.add_argument('--command-file', help='override command_file from nagios.cfg')
+    ap.add_argument('-n', '--dry-run', action='store_true', help='report what would be removed, submit nothing')
+    args = ap.parse_args()
+
+    try:
+        cfg = read_main_config(args.config) if not (args.status_file and args.command_file) else {}
+    except OSError as e:
+        print(f'UNKNOWN - cannot read {args.config}: {e.strerror}')
+        return UNKNOWN
+    status_path = args.status_file or cfg.get('status_file')
+    command_path = args.command_file or cfg.get('command_file')
+    if not status_path or not command_path:
+        print(f'UNKNOWN - status_file/command_file not found in {args.config}')
+        return UNKNOWN
+
+    now = time.time()
+    try:
+        with_expiry, expired = find_expired(status_path, now)
+    except (OSError, KeyError, ValueError) as e:
+        print(f'UNKNOWN - cannot parse {status_path}: {e}')
+        return UNKNOWN
+
+    names = []
+    lines = []
+    for (host, svc), _until in expired:
+        if svc is None:
+            lines.append(f'[{int(now)}] REMOVE_HOST_ACKNOWLEDGEMENT;{host}\n')
+            names.append(host)
+        else:
+            lines.append(f'[{int(now)}] REMOVE_SVC_ACKNOWLEDGEMENT;{host};{svc}\n')
+            names.append(f'{host}/{svc}')
+
+    if lines and not args.dry_run:
+        try:
+            # O_NONBLOCK: fail instead of hanging if the daemon isn't
+            # reading the FIFO (ENXIO when nobody has it open).
+            fd = os.open(command_path, os.O_WRONLY | os.O_APPEND | os.O_NONBLOCK)
+            try:
+                os.write(fd, ''.join(lines).encode('utf-8'))
+            finally:
+                os.close(fd)
+        except OSError as e:
+            print(f'CRITICAL - cannot submit to {command_path}: {e.strerror} '
+                  f'({len(lines)} expired: {", ".join(names)})'
+                  f' | expiring={with_expiry} removed=0')
+            return CRITICAL
+
+    verb = 'would remove' if args.dry_run else 'removed'
+    detail = f': {", ".join(names)}' if names else ''
+    print(f'OK - {with_expiry} acks with expiry, {verb} {len(names)}{detail}'
+          f' | expiring={with_expiry} removed={0 if args.dry_run else len(names)}')
+    return OK
+
+
+if __name__ == '__main__':
+    sys.exit(main())
